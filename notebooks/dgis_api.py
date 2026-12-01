@@ -7,7 +7,7 @@
 """
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
 import math
@@ -159,7 +159,27 @@ CREATE TABLE IF NOT EXISTS run (
     attempts INTEGER NOT NULL DEFAULT 0,
     next_at REAL NOT NULL DEFAULT 0
 );
+-- Каждый полученный ответ по объекту, без перезаписи: id, запрос, время получения (UTC), полный JSON.
+-- Таблица items/organizations хранит последнюю версию, а item_versions — все версии.
+-- В файлах, собранных до 2026-11-25, эта таблица пуста: тогда сохранялась только последняя версия.
+CREATE TABLE IF NOT EXISTS item_versions (
+    id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    json TEXT NOT NULL
+);
 """
+
+
+def _utc_iso(timestamp):
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def record_versions(db, items, request, timestamp):
+    """Сохраняет все ответы по объектам (вызывается внутри транзакции страницы)."""
+    db.executemany("INSERT INTO item_versions VALUES (?, ?, ?, ?)",
+                   [(base_id(it["id"]), request, _utc_iso(timestamp), json.dumps(it, ensure_ascii=False, sort_keys=True))
+                    for it in items])
 
 
 @contextmanager
@@ -309,6 +329,7 @@ def fetch_coffee_shops(db, point, search, key, get, budget):
                 map(organization_row, items),
             )
             db.executemany("INSERT OR IGNORE INTO center_items VALUES (?, ?)", ((point, item["id"]) for item in items))
+            record_versions(db, items, f"text_search {point} page {page}", budget.now())
             seen = db.execute("SELECT count(*) FROM center_items WHERE point = ?", (point,)).fetchone()[0]
             if seen >= expected_total:
                 status = "complete"
@@ -454,6 +475,7 @@ def fetch_batch(db, batch_no, fields, key, get, budget):
         return
     returned = {base_id(item["id"]): item for item in items}
     with db:
+        record_versions(db, items, f"byid batch {batch_no}", budget.now())
         db.executemany(
             """INSERT INTO items VALUES (?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET batch_no = excluded.batch_no, json = excluded.json""",
@@ -539,30 +561,59 @@ def _int(value):
     return value if type(value) is int else None
 
 
+EARLY_OPEN_MINUTES = 8 * 60  # «рано» = открытие не позже 08:00
+
+
 def parse_schedule(schedule):
-    """Часы работы 2ГИС: {"Mon": {"working_hours": [{"from": "08:00", "to": "22:00"}]}, …, "is_24x7": bool}."""
+    """Часы работы 2ГИС: {"Mon": {"working_hours": [{"from": "08:00", "to": "22:00"}]}, …, "is_24x7": bool}.
+
+    Ранние часы считаются только по будням (Пн–Пт), «рано» — открытие не позже 08:00 включительно:
+    - opens_by_8_any_weekday  — хотя бы в один будний день; это бывший признак `opens_by_8`;
+    - opens_by_8_all_weekdays — во все пять будних дней, то есть регулярно рано;
+    - early_weekdays_count    — число будних дней (0–5) с ранним открытием;
+    - weekday_open_earliest   — самое раннее открытие по будням.
+    Круглосуточная работа (is_24x7) считается открытием в 00:00 каждый день.
+    Будний день без часов работы ранним не считается.
+    Если расписания в ответе нет (has_schedule=False), все эти поля — None: это «неизвестно», а не «поздно».
+    """
     schedule = _dict(schedule)
     is_24x7 = schedule.get("is_24x7") is True
 
     def opening(day):
+        if is_24x7:
+            return 0
         hours = _dict(schedule.get(day)).get("working_hours")
         starts = [_minutes(_dict(h).get("from")) for h in hours] if isinstance(hours, list) else []
         starts = [s for s in starts if s is not None]
         return min(starts) if starts else None
 
-    weekday = [m for m in map(opening, WEEKDAYS) if m is not None]
-    earliest = 0 if is_24x7 else (min(weekday) if weekday else None)
+    weekday_open = [opening(d) for d in WEEKDAYS]
+    weekend_open = [opening(d) for d in WEEKEND]
+    if not (is_24x7 or any(m is not None for m in weekday_open + weekend_open)):
+        return {"has_schedule": False, "open_24x7": None, "weekday_open_earliest": None,
+                "opens_by_8_any_weekday": None, "opens_by_8_all_weekdays": None, "early_weekdays_count": None,
+                "open_weekend": None}
+    early = [m is not None and m <= EARLY_OPEN_MINUTES for m in weekday_open]
+    known = [m for m in weekday_open if m is not None]
+    earliest = min(known) if known else None
     return {
-        "has_schedule": is_24x7 or bool(weekday) or any(opening(d) is not None for d in WEEKEND),
+        "has_schedule": True,
         "open_24x7": is_24x7,
         "weekday_open_earliest": None if earliest is None else f"{earliest // 60:02d}:{earliest % 60:02d}",
-        "opens_by_8": earliest is not None and earliest <= 8 * 60,
-        "open_weekend": is_24x7 or any(opening(d) is not None for d in WEEKEND),
+        "opens_by_8_any_weekday": any(early),
+        "opens_by_8_all_weekdays": all(early),
+        "early_weekdays_count": sum(early),
+        "open_weekend": any(m is not None for m in weekend_open),
     }
 
 
-def temporary_closed(flags):
-    """flags.temporary_closed: тип в документации не описан (в образце — строка), берём любое «истинное» значение."""
+def temporary_closed(flags, has_flags=True):
+    """flags.temporary_closed: тип в документации не описан (в образце — строка), берём любое «истинное» значение.
+
+    Если в ответе вообще нет поля flags (has_flags=False), возвращается None — «неизвестно».
+    """
+    if not has_flags:
+        return None
     value = _dict(flags).get("temporary_closed")
     if isinstance(value, str):
         return value.strip().lower() not in ("", "false", "0", "no")
@@ -591,9 +642,14 @@ def attribute_number(attributes, tag):
 
 
 def parse_item(item):
-    """Одна организация из ответа byid → плоская запись."""
+    """Одна организация из ответа 2ГИС → плоская запись.
+
+    Поле, которого нет в ответе (его не запрашивали или 2ГИС его не вернул), даёт None — «неизвестно».
+    Это не False и не пустая строка, поэтому при слиянии ответов неизвестное не затирает известное.
+    """
     point = _dict(item.get("point"))
     lon, lat = point.get("lon"), point.get("lat")
+    has_rubrics, has_attributes = "rubrics" in item, "attribute_groups" in item
     rubrics = [r for r in item.get("rubrics") or [] if isinstance(r, dict)]
     primary = next((r for r in rubrics if r.get("kind") == "primary"), rubrics[0] if rubrics else {})
     org, brand = _dict(item.get("org")), _dict(item.get("brand"))
@@ -603,14 +659,17 @@ def parse_item(item):
                   for a in group.get("attributes") or [] if isinstance(a, dict)]
     rating, count = reviews.get("general_rating"), reviews.get("general_review_count")
     building = address.get("building_name") or item.get("building_name")
+    schedule = parse_schedule(item.get("schedule"))
+    if "schedule" not in item:  # расписание не пришло: «нет данных», а не «нет расписания»
+        schedule["has_schedule"] = None
     return {
         "id": base_id(item["id"]),
         "name": item.get("name") if isinstance(item.get("name"), str) else None,
         "lon": lon if type(lon) in (int, float) else None,
         "lat": lat if type(lat) in (int, float) else None,
         "rubric_primary": primary.get("name"),
-        "rubric_names": ";".join(r["name"] for r in rubrics if isinstance(r.get("name"), str)),
-        "rubric_ids": ";".join(str(r["id"]) for r in rubrics if r.get("id") is not None),
+        "rubric_names": ";".join(r["name"] for r in rubrics if isinstance(r.get("name"), str)) if has_rubrics else None,
+        "rubric_ids": ";".join(str(r["id"]) for r in rubrics if r.get("id") is not None) if has_rubrics else None,
         "org_id": org.get("id"),
         "org_name": org.get("name"),
         "org_branch_count": _int(org.get("branch_count")),
@@ -620,15 +679,18 @@ def parse_item(item):
         # шкала 2ГИС — от 1 до 5; 0 встречается у карточек без оценок и означает «нет рейтинга»
         "general_rating": rating if type(rating) in (int, float) and rating > 0 else None,
         "general_review_count": _int(count),
-        **parse_schedule(item.get("schedule")),
-        "temporary_closed": temporary_closed(flags),
+        **schedule,
+        "temporary_closed": temporary_closed(flags, has_flags="flags" in item),
         "temporary_closed_raw": None if flags.get("temporary_closed") is None else str(flags.get("temporary_closed")),
         "building_name": building if isinstance(building, str) else None,
         "avg_check_kzt": attribute_number(attributes, ATTR_AVG_CHECK),
         "seats_max": attribute_number(attributes, ATTR_CAPACITY),
-        **{name: any(a.get("tag") == tag for a in attributes) for name, tag in ATTR_FLAGS.items()},
-        "attribute_tags":";".join(sorted({a["tag"] for a in attributes if isinstance(a.get("tag"), str)})),
-        "attribute_names": ";".join(sorted({a["name"] for a in attributes if isinstance(a.get("name"), str)})),
+        **{name: (any(a.get("tag") == tag for a in attributes) if has_attributes else None)
+           for name, tag in ATTR_FLAGS.items()},
+        "attribute_tags": (";".join(sorted({a["tag"] for a in attributes if isinstance(a.get("tag"), str)}))
+                           if has_attributes else None),
+        "attribute_names": (";".join(sorted({a["name"] for a in attributes if isinstance(a.get("name"), str)}))
+                            if has_attributes else None),
         "created_at": dates.get("created_at"),
         "updated_at": dates.get("updated_at"),
     }
@@ -751,6 +813,7 @@ def fetch_cell(db, cell_id, search, key, get, budget, area, transformer):
                 "INSERT INTO items VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
                 [(base_id(it["id"]), json.dumps(it, ensure_ascii=False, sort_keys=True)) for it in items])
             db.executemany("INSERT OR IGNORE INTO cell_items VALUES (?, ?)", [(cell_id, base_id(it["id"])) for it in items])
+            record_versions(db, items, f"area {cell_id} page {page}", budget.now())
             seen = db.execute("SELECT count(*) FROM cell_items WHERE cell_id = ?", (cell_id,)).fetchone()[0]
             if page == 1 and expected > search.capacity and side / 2 >= search.min_side_m:
                 status = "split"
@@ -829,24 +892,32 @@ def classify(enriched, coffee_rubrics, chain_min_branches):
 
 
 def coffee_features(candidates, coffee, radius_m, prefix="dgis_coffee"):
-    """Признаки в радиусе radius_m: число, сетевые, открытые к 8:00, сумма отзывов, средний рейтинг, медианный чек.
+    """Признаки в радиусе radius_m: число, сетевые, ранние, сумма отзывов, средний рейтинг, медианный чек.
 
-    candidates — candidate_id и geometry; coffee — точки в той же CRS со столбцами is_chain, opens_by_8,
-    general_rating, general_review_count, avg_check_kzt.
+    candidates — candidate_id и geometry. coffee — точки в той же CRS со столбцами is_chain,
+    opens_by_8_all_weekdays, opens_by_8_any_weekday, general_rating, general_review_count, avg_check_kzt.
+    Ранние кофейни:
+    - `{prefix}_early_all_weekdays_*` — открыты к 08:00 во все будни;
+    - `{prefix}_early_any_weekday_*` — хотя бы в один будний день.
+    Кофейня без расписания в ответе ранней не считается, поэтому это нижняя оценка.
+    Неполноту сбора эта функция не учитывает: её отмечает mask_incomplete.
     """
     import pandas as pd
 
     suffix = f"_{radius_m}m"
     cand_pos, coffee_pos = coffee.sindex.query(candidates.geometry, predicate="dwithin", distance=radius_m)
-    columns = ["is_chain", "opens_by_8", "general_rating", "general_review_count", "avg_check_kzt"]
-    pairs = coffee.iloc[coffee_pos][columns].astype(
-        {"is_chain": int, "opens_by_8": int, "general_rating": float, "general_review_count": float,
-         "avg_check_kzt": float})
+    columns = ["is_chain", "opens_by_8_all_weekdays", "opens_by_8_any_weekday", "general_rating",
+               "general_review_count", "avg_check_kzt"]
+    pairs = coffee.iloc[coffee_pos][columns].copy()
+    for col in ("is_chain", "opens_by_8_all_weekdays", "opens_by_8_any_weekday"):
+        pairs[col] = pairs[col].astype("boolean").fillna(False).astype(int)
+    pairs = pairs.astype({"general_rating": float, "general_review_count": float, "avg_check_kzt": float})
     grouped = pairs.reset_index(drop=True).groupby(cand_pos)
     out = pd.DataFrame(index=pd.RangeIndex(len(candidates)))
     out[prefix + suffix] = grouped.size()
     out[f"{prefix}_chain{suffix}"] = grouped["is_chain"].sum()
-    out[f"{prefix}_early{suffix}"] = grouped["opens_by_8"].sum()
+    out[f"{prefix}_early_all_weekdays{suffix}"] = grouped["opens_by_8_all_weekdays"].sum()
+    out[f"{prefix}_early_any_weekday{suffix}"] = grouped["opens_by_8_any_weekday"].sum()
     out[f"{prefix}_reviews{suffix}"] = grouped["general_review_count"].sum()
     out[f"{prefix}_rating_mean{suffix}"] = grouped["general_rating"].mean().round(3)
     out[f"{prefix}_avg_check_median{suffix}"] = grouped["avg_check_kzt"].median()
@@ -856,15 +927,53 @@ def coffee_features(candidates, coffee, radius_m, prefix="dgis_coffee"):
     return out
 
 
-def covered_by_squares(candidates, cells, need_m, statuses=("complete",)):
-    """True, если круг need_m вокруг кандидата целиком внутри квадратов-листов с полной выдачей (допуск 1 м)."""
+COVERAGE_TOLERANCE_M = 0.01  # 1 см: стыки соседних квадратов в float и запас на точность координат
+
+
+def covered_by_squares(candidates, cells, need_m, statuses=("complete",), tolerance_m=COVERAGE_TOLERANCE_M):
+    """True, если круг радиуса need_m вокруг кандидата целиком лежит в квадратах-листах с полной выдачей.
+
+    Проверка точная, без аппроксимации круга многоугольником. Круг (c, r) лежит в области U ровно тогда,
+    когда c ∈ U и расстояние от c до границы U не меньше r. Квадраты объединяются с запасом tolerance_m,
+    иначе на стыках соседних квадратов остаются щели шириной в погрешность float.
+    Поэтому круг, выходящий за собранную область на 1 см или меньше, считается покрытым.
+    """
     import numpy as np
     import shapely
 
     boxes = [_cell_box(c["x0"], c["y0"], c["side"]) for c in cells if c["status"] in statuses]
-    if not boxes:
-        return np.zeros(len(candidates), dtype=bool)
-    # +1 см к каждому квадрату: иначе на стыках соседних квадратов остаются щели шириной в погрешность float
-    done = shapely.union_all(shapely.buffer(boxes, 0.01, join_style="mitre"))
-    discs = shapely.buffer(candidates.geometry.to_numpy(), need_m - 1, quad_segs=16)
-    return shapely.covers(done, discs)
+    centers = candidates.geometry.to_numpy()
+    if not boxes or len(centers) == 0:
+        return np.zeros(len(centers), dtype=bool)
+    done = shapely.union_all(shapely.buffer(boxes, tolerance_m, join_style="mitre"))
+    inside = shapely.contains(done, centers)
+    room = shapely.distance(centers, shapely.boundary(done))
+    return inside & (room >= need_m)
+
+
+def mask_incomplete(features, columns, complete):
+    """Неполный сбор → NaN вместо 0. 0 значит «территория проверена, объектов нет», NaN — «данных недостаточно».
+
+    complete — булев массив по строкам features. Счётчики становятся nullable Int64, остальные столбцы — float с NaN.
+    """
+    import numpy as np
+    import pandas as pd
+
+    out = features.copy()
+    complete = np.asarray(complete, dtype=bool)
+    for col in columns:
+        series = out[col]
+        if pd.api.types.is_integer_dtype(series) or pd.api.types.is_bool_dtype(series):
+            series = series.astype("Int64")
+        out[col] = series.where(complete)
+    return out
+
+
+def load_versions(checkpoint):
+    """Все сохранённые версии ответов из item_versions (пусто, если таблицы нет или файл собран до 2026-11-25)."""
+    with closing(sqlite3.connect(Path(checkpoint).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_versions'").fetchone()
+        if not exists:
+            return []
+        return [{"id": row[0], "request": row[1], "fetched_at": row[2], "item": json.loads(row[3])}
+                for row in db.execute("SELECT id, request, fetched_at, json FROM item_versions ORDER BY rowid")]

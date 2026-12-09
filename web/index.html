@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>Coffee map Almaty </title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+  <h1>Where i can open coffee shop in Almaty?</h1>
+  <form id="recommendation-form">
+  <label for="top_n">Количество точек</label>
+  <input type="number" id="top_n" name="top_n" min="1" value="2" required>
+  <label for="min_distance_m">Минимально расстояние между точками, м</label>
+  <input type="number" id="min_distance_m" name="min_distance_m" min="0" value="0" required>
+  <button type="submit">Показать на карте</button>
+  </form>
+
+  <ol id="recommendations"></ol>
+  <div id="map" style="height: 400px"></div>
+
+
+<script type="module">
+  const list = document.querySelector("#recommendations");
+  const map = L.map("map").setView([43.225, 76.83], 13)
+
+  const form = document.querySelector("#recommendation-form")
+  const markers = L.featureGroup().addTo(map)
+
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map)
+  
+  async function loadRecommendations(){
+    const params = new URLSearchParams(new FormData(form))
+    const response = await fetch(`/recommend?${params}`)
+
+  if (response.ok) {
+    const candidates = await response.json();
+    list.replaceChildren()
+    markers.clearLayers()
+
+
+
+
+    for (const candidate of candidates) {
+      const item = document.createElement("li");
+      item.textContent = `#${candidate.candidate_id} — ${candidate.district} — ${candidate.score.toFixed(2)}`;
+      list.append(item);
+
+      L.marker([candidate.latitude, candidate.longitude]).addTo(markers).bindTooltip(`#${candidate.candidate_id}`)
+    }
+    if (candidates.length > 0) {
+      map.fitBounds(markers.getBounds(), { padding: [30, 30], maxZoom: 15 })
+    }
+  } else {
+    list.textContent = `Request failed: ${response.status}`;
+  }
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault()
+    await loadRecommendations()
+  })
+
+await loadRecommendations()
+</script>
+</body>
+</html>
+

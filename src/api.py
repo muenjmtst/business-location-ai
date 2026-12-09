@@ -2,6 +2,7 @@ from fastapi import FastAPI, Query
 from src.recommendations import select_recommendations
 from pathlib import Path
 import geopandas as gpd
+from fastapi.responses import FileResponse
 
 #resolve - полный путь к файлу
 #parents[0] - папка где файл лежит, папка на уровень выше 
@@ -37,6 +38,11 @@ def recommend(
 
         results.append(recommendation)
 
-    return results    
+    return results
+
+
+@app.get('/')
+def home():
+    return FileResponse(root / 'web'/ 'index.html')
 
 

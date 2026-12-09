@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 #resolve - полный путь к файлу
 #parents[0] - папка где файл лежит, папка на уровень выше 
 root = Path(__file__).resolve().parents[1]# хранит путь к корню проекта
-path = root / 'data'/ 'processed'/ 'ranked_candidates_baseline.parquet'
+path = root / 'data'/ 'processed'/ 'ranked_candidates_final.parquet'
 ranked_candidates = gpd.read_parquet(path)
 
 

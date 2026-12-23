@@ -1,69 +1,323 @@
 <!doctype html>
 <html lang="ru">
 <head>
-    <meta charset="utf-8">
-    <title>Coffee map Almaty </title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CoffeeSpot AI — где открыть кофейню в Алматы</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --surface: #ffffff;
+      --surface-2: #f6f6f4;
+      --border: #e2e2de;
+      --text: #191919;
+      --text-2: #666666;
+      --accent: #191919;
+      /* Типы окружения в тех же оттенках, что в отчёте и на слайдах 06b:
+         многоэтажки — оранжевый, частный сектор — бирюзовый, редкая инфраструктура — синий, «все нули» — серый */
+      --cluster-1: #f47230;
+      --cluster-0: #00b894;
+      --cluster-2: #257de0;
+      --cluster-none: #a3a3a3;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      color: var(--text); background: var(--surface);
+      display: grid; grid-template-columns: 400px 1fr; grid-template-rows: 100%;
+    }
+    aside { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
+    header { padding: 18px 20px 12px; border-bottom: 1px solid var(--border); }
+    header h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+    header p { margin: 4px 0 0; color: var(--text-2); }
+
+    form { padding: 14px 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px;
+           border-bottom: 1px solid var(--border); background: var(--surface-2); }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+    label.wide { grid-column: 1 / -1; }
+    select, input { font: inherit; color: var(--text); padding: 7px 9px; border: 1px solid var(--border);
+                    border-radius: 6px; background: var(--surface); }
+    button { grid-column: 1 / -1; font: inherit; font-weight: 600; padding: 9px; border: 0; border-radius: 6px;
+             background: var(--accent); color: #fff; cursor: pointer; }
+    button:hover { background: #333; }
+
+    #summary { padding: 10px 20px; color: var(--text-2); font-size: 13px; border-bottom: 1px solid var(--border); }
+    #cards { list-style: none; margin: 0; padding: 8px 12px 16px; overflow-y: auto; flex: 1; min-height: 0; }
+    .card { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 8px 0; cursor: pointer;
+            background: var(--surface); transition: border-color .15s, box-shadow .15s; }
+    .card:hover { border-color: #b9b9b4; }
+    .card.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+    .card-head { display: flex; align-items: center; gap: 10px; }
+    .rank { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+            font-weight: 700; font-size: 13px; background: #fff; border: 4px solid var(--ring, var(--cluster-none)); }
+    .title { flex: 1; min-width: 0; }
+    .title b { display: block; }
+    .title span { color: var(--text-2); font-size: 12px; }
+    .score { text-align: right; }
+    .score b { font-size: 20px; font-variant-numeric: tabular-nums; }
+    .score span { display: block; font-size: 11px; color: var(--text-2); }
+    .bar { height: 4px; border-radius: 2px; background: var(--surface-2); margin: 10px 0 8px; overflow: hidden; }
+    .bar i { display: block; height: 100%; border-radius: 2px; background: var(--text); }
+    .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+    .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+    .coffee { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+    .coffee div { background: var(--surface-2); border-radius: 6px; padding: 6px 8px; }
+    .coffee span { display: block; font-size: 11px; color: var(--text-2); }
+    .coffee b { font-variant-numeric: tabular-nums; }
+    .verdict { margin-top: 8px; font-size: 12px; color: var(--text); }
+    .verdict.muted { color: var(--text-2); }
+    .links { margin-top: 8px; font-size: 12px; }
+    .links a { color: var(--text-2); }
+    .note { padding: 10px 20px 12px; font-size: 11.5px; color: var(--text-2); border-top: 1px solid var(--border); }
+    .note summary { cursor: pointer; font-size: 12px; color: var(--text); margin-bottom: 4px; }
+
+    #map { height: 100%; }
+    .legend { background: var(--surface); padding: 10px 12px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.2);
+              font-size: 12px; color: var(--text); max-width: 270px; }
+    .legend h4 { margin: 0 0 6px; font-size: 12px; }
+    .legend .row { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+    .legend .row small { margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; }
+    .legend label { flex-direction: row; align-items: center; gap: 6px; margin-top: 8px; color: var(--text); font-size: 12px; }
+    .legend .pin { width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--text); background: #fff;
+                   display: grid; place-items: center; font-size: 9px; font-weight: 700; flex: none; }
+    .pin-icon { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: #fff;
+                border: 4px solid var(--ring); font: 700 13px system-ui, sans-serif; color: var(--text);
+                box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0,0,0,.35); }
+    .pin-icon.active { transform: scale(1.25); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--text); }
+    .leaflet-popup-content { font: 13px/1.45 system-ui, sans-serif; margin: 10px 12px; }
+
+    .legend summary { cursor: pointer; font-weight: 600; list-style-position: inside; }
+    .legend details[open] summary { margin-bottom: 6px; }
+
+    /* Телефон: одна колонка и прокрутка всей страницы — шапка, фильтры, карта, затем карточки */
+    @media (max-width: 860px) {
+      html, body { height: auto; }
+      body { display: flex; flex-direction: column; }
+      aside { display: contents; }
+      header { order: 1; }
+      form { order: 2; }
+      #map { order: 3; height: 55vh; min-height: 320px; }
+      #summary { order: 4; }
+      #cards { order: 5; overflow: visible; padding-bottom: 8px; }
+      .note { order: 6; }
+      .legend { max-width: 230px; font-size: 11px; padding: 8px 10px; }
+      .legend label { font-size: 11px; }
+    }
+  </style>
 </head>
 <body>
-  <h1>Where i can open coffee shop in Almaty?</h1>
-  <form id="recommendation-form">
-  <label for="top_n">Количество точек</label>
-  <input type="number" id="top_n" name="top_n" min="1" value="2" required>
-  <label for="min_distance_m">Минимально расстояние между точками, м</label>
-  <input type="number" id="min_distance_m" name="min_distance_m" min="0" value="0" required>
-  <button type="submit">Показать на карте</button>
+<aside>
+  <header>
+    <h1>CoffeeSpot AI</h1>
+    <p>Где открыть кофейню в Алматы: лучшие точки сетки 500 × 500 м</p>
+  </header>
+
+  <form id="filters">
+    <label class="wide">Район
+      <select name="district" id="district"><option value="">Весь город</option></select>
+    </label>
+    <label class="wide">Тип окружения
+      <select name="cluster" id="cluster"><option value="">Любой</option></select>
+    </label>
+    <label>Сколько точек
+      <input type="number" name="top_n" id="top_n" min="1" max="100" value="10" required>
+    </label>
+    <label>Не ближе друг к другу, м
+      <input type="number" name="min_distance_m" id="min_distance_m" min="0" max="20000" step="250" value="1000" required>
+    </label>
+    <button type="submit">Показать</button>
   </form>
 
-  <ol id="recommendations"></ol>
-  <div id="map" style="height: 400px"></div>
+  <div id="summary" aria-live="polite">Загрузка…</div>
+  <ol id="cards"></ol>
 
+  <details class="note">
+    <summary>Как читать балл и прогноз</summary>
+    <b>Балл</b> 0–100 — оценка места по спросу (жильё, офисы), доступности (остановки, метро) и конкуренции.
+    <b>Прогноз</b> — сколько кофеен 2ГИС в радиусе 500 м ожидает модель при таком окружении; <b>разница</b> = прогноз − факт.
+    Положительная разница — кофеен меньше, чем «должно быть».
+  </details>
+</aside>
+
+<div id="map"></div>
 
 <script type="module">
-  const list = document.querySelector("#recommendations");
-  const map = L.map("map").setView([43.225, 76.83], 13)
+  const CLUSTER_COLOR = { "1": "var(--cluster-1)", "0": "var(--cluster-0)", "2": "var(--cluster-2)" };
+  const css = getComputedStyle(document.documentElement);
+  const clusterColor = (c) => CLUSTER_COLOR[c] ?? "var(--cluster-none)";
+  const clusterHex = (c) => css.getPropertyValue({ "1": "--cluster-1", "0": "--cluster-0", "2": "--cluster-2" }[c] ?? "--cluster-none").trim();
+  const fmt = (x, d = 1) => x.toLocaleString("ru-RU", { maximumFractionDigits: d, minimumFractionDigits: d });
+  const fmtInt = (x) => x.toLocaleString("ru-RU");
+  const isMobile = () => matchMedia("(max-width: 860px)").matches;
+  const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
-  const form = document.querySelector("#recommendation-form")
-  const markers = L.featureGroup().addTo(map)
+  const form = document.querySelector("#filters");
+  const cardsEl = document.querySelector("#cards");
+  const summary = document.querySelector("#summary");
+  const clusterNames = {};
 
+  const map = L.map("map", { preferCanvas: true, zoomControl: true }).setView([43.238, 76.89], 12);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map)
-  
-  async function loadRecommendations(){
-    const params = new URLSearchParams(new FormData(form))
-    const response = await fetch(`/recommend?${params}`)
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map);
+  const gridLayer = L.layerGroup().addTo(map);
+  const pinLayer = L.featureGroup().addTo(map);
+  const pins = new Map();
 
-  if (response.ok) {
-    const candidates = await response.json();
-    list.replaceChildren()
-    markers.clearLayers()
-
-
-
-
-    for (const candidate of candidates) {
-      const item = document.createElement("li");
-      item.textContent = `#${candidate.candidate_id} — ${candidate.district} — ${candidate.score.toFixed(2)}`;
-      list.append(item);
-
-      L.marker([candidate.latitude, candidate.longitude]).addTo(markers).bindTooltip(`#${candidate.candidate_id}`)
-    }
-    if (candidates.length > 0) {
-      map.fitBounds(markers.getBounds(), { padding: [30, 30], maxZoom: 15 })
-    }
-  } else {
-    list.textContent = `Request failed: ${response.status}`;
-  }
+  function verdict(c) {
+    if (c.coffee_gap === null) return { text: "Нет данных 2ГИС: сбор вокруг точки неполный", muted: true };
+    if (c.coffee_gap > 1) return { text: `▲ Кофеен на ${fmt(c.coffee_gap)} меньше, чем ожидает модель — возможная ниша` };
+    if (c.coffee_gap < -1) return { text: `▼ Кофеен на ${fmt(-c.coffee_gap)} больше, чем ожидает модель — плотная конкуренция` };
+    return { text: "≈ Кофеен примерно столько, сколько ожидает модель", muted: true };
   }
 
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault()
-    await loadRecommendations()
-  })
+  function coffeeCells(c) {
+    if (c.actual_coffee === null) return "";
+    const gap = c.coffee_gap > 0 ? `+${fmt(c.coffee_gap)}` : fmt(c.coffee_gap);
+    return `<div class="coffee">
+      <div><span>Факт, 500 м</span><b>${fmtInt(c.actual_coffee)}</b></div>
+      <div><span>Прогноз модели</span><b>${fmt(c.expected_coffee)}</b></div>
+      <div><span>Разница</span><b>${gap}</b></div>
+    </div>`;
+  }
 
-await loadRecommendations()
+  function cardHtml(c, i) {
+    const v = verdict(c);
+    const osm = `https://www.openstreetmap.org/?mlat=${c.latitude.toFixed(5)}&mlon=${c.longitude.toFixed(5)}#map=17/${c.latitude.toFixed(5)}/${c.longitude.toFixed(5)}`;
+    return `<div class="card-head">
+        <div class="rank" style="--ring:${clusterColor(c.cluster)}">${i + 1}</div>
+        <div class="title"><b>Точка №${c.candidate_id}</b><span>${esc(c.district)} район</span></div>
+        <div class="score"><b>${fmt(c.score)}</b><span>балл</span></div>
+      </div>
+      <div class="bar"><i style="width:${Math.max(0, Math.min(100, c.score))}%"></i></div>
+      <div class="chip"><span class="dot" style="background:${clusterColor(c.cluster)}"></span>${esc(c.cluster_name)}</div>
+      ${coffeeCells(c)}
+      <div class="verdict${v.muted ? " muted" : ""}">${v.text}</div>
+      <div class="links"><a href="${osm}" target="_blank" rel="noopener">Открыть в OpenStreetMap ↗</a></div>`;
+  }
+
+  function popupHtml(c, i) {
+    const coffee = c.actual_coffee === null ? "нет данных 2ГИС"
+      : `факт ${fmtInt(c.actual_coffee)} · прогноз ${fmt(c.expected_coffee)}`;
+    return `<b>${i + 1}. Точка №${c.candidate_id}</b> · ${esc(c.district)}<br>
+      Балл <b>${fmt(c.score)}</b><br>${esc(c.cluster_name)}<br>Кофейни в 500 м: ${coffee}`;
+  }
+
+  function select(id, { pan = true, scroll = true } = {}) {
+    document.querySelectorAll(".card.active").forEach((el) => el.classList.remove("active"));
+    document.querySelectorAll(".pin-icon.active").forEach((el) => el.classList.remove("active"));
+    const card = document.querySelector(`.card[data-id="${id}"]`);
+    const pin = pins.get(id);
+    // На телефоне карта выше карточек: по щелчку на карточку показываем карту, по маркеру — не уводим страницу
+    if (card) { card.classList.add("active"); if (scroll && !isMobile()) card.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+    if (pin && pan && isMobile()) document.querySelector("#map").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (pin) {
+      pin.getElement()?.querySelector(".pin-icon")?.classList.add("active");
+      if (pan) map.flyTo(pin.getLatLng(), Math.max(map.getZoom(), 15), { duration: 0.6 });
+      pin.openPopup();
+    }
+  }
+
+  function describeFilters(n) {
+    const d = form.district.value || "весь город";
+    const cl = form.cluster.value === "" ? "" : ` · ${clusterNames[form.cluster.value]}`;
+    const dist = Number(form.min_distance_m.value);
+    const gap = dist > 0 ? ` · не ближе ${fmtInt(dist)} м друг к другу` : "";
+    return `Показано ${n} ${n % 10 === 1 && n % 100 !== 11 ? "точка" : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? "точки" : "точек"} · ${d}${cl}${gap}`;
+  }
+
+  async function loadRecommendations() {
+    const params = new URLSearchParams();
+    for (const [k, v] of new FormData(form)) if (v !== "") params.set(k, v);
+    summary.textContent = "Загрузка…";
+    const response = await fetch(`/recommend?${params}`);
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      summary.textContent = `Ошибка запроса (${response.status}). ${typeof detail.detail === "string" ? detail.detail : "Проверьте значения фильтров."}`;
+      return;
+    }
+    const items = await response.json();
+    cardsEl.replaceChildren();
+    cardsEl.scrollTop = 0;
+    pinLayer.clearLayers();
+    pins.clear();
+    if (items.length === 0) { summary.textContent = "Под эти фильтры точек нет — ослабьте условия."; return; }
+    summary.textContent = describeFilters(items.length);
+
+    items.forEach((c, i) => {
+      const li = document.createElement("li");
+      li.className = "card";
+      li.dataset.id = c.candidate_id;
+      li.innerHTML = cardHtml(c, i);
+      li.addEventListener("click", (e) => { if (!e.target.closest("a")) select(c.candidate_id, { scroll: false }); });
+      cardsEl.append(li);
+
+      const icon = L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 15],
+        html: `<div class="pin-icon" style="--ring:${clusterHex(c.cluster)}">${i + 1}</div>` });
+      const pin = L.marker([c.latitude, c.longitude], { icon, zIndexOffset: 1000 - i, title: `Точка №${c.candidate_id}` })
+        .bindPopup(popupHtml(c, i), { offset: [0, -10] })
+        .on("click", () => select(c.candidate_id, { pan: false }))
+        .addTo(pinLayer);
+      pins.set(c.candidate_id, pin);
+    });
+    map.fitBounds(pinLayer.getBounds(), { padding: [40, 40], maxZoom: 15 });
+  }
+
+  async function loadOptions() {
+    const opt = await (await fetch("/options")).json();
+    for (const d of opt.districts) form.district.add(new Option(d, d));
+    for (const c of opt.clusters) {
+      clusterNames[c.cluster] = c.cluster_name;
+      form.cluster.add(new Option(`${c.cluster_name} (${fmtInt(c.points)})`, c.cluster));
+    }
+    form.top_n.max = opt.max_top_n;
+    form.min_distance_m.max = opt.max_distance_m;
+    addLegend(opt.clusters);
+  }
+
+  async function loadGrid() {
+    const points = await (await fetch("/candidates")).json();
+    for (const p of points) {
+      L.circleMarker([p.latitude, p.longitude], {
+        radius: 3.5, stroke: false, fillColor: clusterHex(p.cluster), fillOpacity: 0.55,
+      }).bindTooltip(`№${p.candidate_id} · место ${fmtInt(p.rank)} · балл ${fmt(p.score)}<br>${esc(clusterNames[p.cluster] ?? "")}`)
+        .addTo(gridLayer);
+    }
+  }
+
+  function addLegend(clusters) {
+    const legend = L.control({ position: "bottomright" });
+    legend.onAdd = () => {
+      const div = L.DomUtil.create("div", "legend");
+      const order = [1, 0, 2, -1].map((k) => clusters.find((c) => c.cluster === k)).filter(Boolean);
+      // На телефоне легенда свёрнута, чтобы не закрывать карту
+      div.innerHTML = `<details ${isMobile() ? "" : "open"}><summary>Тип окружения</summary>
+        ${order.map((c) => `<div class="row"><span class="dot" style="background:${clusterColor(c.cluster)}"></span>${esc(c.cluster_name)}<small>${fmtInt(c.points)}</small></div>`).join("")}
+        <div class="row" style="margin-top:8px"><span class="pin">1</span>Рекомендуемая точка, номер — место в выдаче</div>
+        <label><input type="checkbox" id="grid-toggle" checked> Все точки сетки</label></details>`;
+      L.DomEvent.disableClickPropagation(div);
+      div.querySelector("#grid-toggle").addEventListener("change", (e) => {
+        e.target.checked ? gridLayer.addTo(map) : gridLayer.remove();
+      });
+      return div;
+    };
+    legend.addTo(map);
+  }
+
+  form.addEventListener("submit", (e) => { e.preventDefault(); loadRecommendations(); });
+  form.district.addEventListener("change", loadRecommendations);
+  form.cluster.addEventListener("change", loadRecommendations);
+
+  try {
+    await loadOptions();
+    await Promise.all([loadRecommendations(), loadGrid()]);
+  } catch (err) {
+    summary.textContent = "Не удалось загрузить данные. Запущен ли сервер (uvicorn src.api:app)?";
+    console.error(err);
+  }
 </script>
 </body>
 </html>
-

@@ -231,6 +231,9 @@ cache/
 # macOS
 .DS_Store
 
+# Claude Code local folders
+.claude/
+claude/
 
 data/raw/*.osm.pbf
 

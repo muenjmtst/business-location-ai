@@ -1,5 +1,7 @@
 # CoffeeSpot AI
 
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Which locations in Almaty should a coffee shop owner visit first?** CoffeeSpot AI ranks 2,822 potential sites across eight districts. The interactive map lets an owner choose a district and neighbourhood type, set a minimum distance between visits, and compare nearby coffee shop listings with a model estimate.
 
 [Quick start](#quick-start) · [Example](#how-to-read-a-recommendation) · [Results](#results) · [Architecture](#architecture) · [API](#api) · [Reproducibility](#reproducibility) · [Data sources](#data-sources-and-collection)
